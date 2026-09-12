@@ -13,11 +13,9 @@ import org.bukkit.Material;
 import org.bukkit.entity.HumanEntity;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
-import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryCloseEvent;
-import org.bukkit.event.inventory.InventoryOpenEvent;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.InventoryHolder;
 import org.bukkit.inventory.ItemStack;
@@ -117,7 +115,7 @@ public class GuiBuilder {
         gui.onClick = onClick;
         gui.onDrop = onDrop;
         gui.onClose = onClose;
-        gui.buttons = Lists.newArrayList();
+        gui.buttons = Lists.newArrayListWithCapacity(contents.length);
         for (Character symbol : contents) {
             Supplier<Button> btn = buttons.get(symbol);
             gui.buttons.add(btn == null ? EMPTY_BUTTON : btn.get());
@@ -358,7 +356,10 @@ public class GuiBuilder {
                 onBuild(player, builder);
                 context = builder.build();
             }
-            player.openInventory(context.getInventory());
+            if (player.openInventory(context.getInventory()) != null) {
+                // Not null means open successful
+                context.onPlayerOpen(player);
+            }
         }
 
         protected Button emptyButton() {
@@ -451,14 +452,6 @@ public class GuiBuilder {
             InventoryHolder gui = event.getInventory().getHolder();
             if (gui instanceof Context) {
                 ((Context) gui).onClose(event);
-            }
-        }
-
-        @EventHandler(ignoreCancelled = true, priority = EventPriority.MONITOR)
-        public void onInventoryOpen(InventoryOpenEvent event) {
-            InventoryHolder gui = event.getInventory().getHolder();
-            if (gui instanceof Context) {
-                ((Context) gui).onPlayerOpen((Player) event.getPlayer());
             }
         }
     }
