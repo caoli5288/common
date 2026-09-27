@@ -10,7 +10,6 @@ import lombok.RequiredArgsConstructor;
 import org.apache.commons.lang.StringUtils;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
-import org.bukkit.entity.HumanEntity;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
@@ -18,14 +17,16 @@ import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryCloseEvent;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.InventoryHolder;
+import org.bukkit.inventory.InventoryView;
 import org.bukkit.inventory.ItemStack;
-import org.bukkit.inventory.PlayerInventory;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.plugin.Plugin;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -103,9 +104,7 @@ public class GuiBuilder {
     }
 
     public Context build() {
-        Context gui = contents.length > INVENTORY_MAX_SIZE ?
-                new PlyContext(name) :
-                new Context(name);
+        Context gui = new Context(name);
         build(gui);
         return gui;
     }
@@ -114,7 +113,11 @@ public class GuiBuilder {
         gui.builder = this;
         gui.onClick = onClick;
         gui.onDrop = onDrop;
-        gui.onClose = onClose;
+        if (gui.onClose instanceof RoleOnClose let) {
+            let.old = onClose;
+        } else {
+            gui.onClose = onClose;
+        }
         gui.buttons = Lists.newArrayListWithCapacity(contents.length);
         for (Character symbol : contents) {
             Supplier<Button> btn = buttons.get(symbol);
@@ -160,59 +163,6 @@ public class GuiBuilder {
         }
     }
 
-    public static class PlyContext extends Context {
-
-        private final ItemStack[] slots = new ItemStack[BAG_MAX_SIZE];
-        private ItemStack[] plySlots;
-        private HumanEntity ply;
-
-        PlyContext(String name) {
-            super(name);
-        }
-
-        @Override
-        Inventory createInventory() {
-            return Bukkit.createInventory(this, INVENTORY_MAX_SIZE, name);
-        }
-
-        @Override
-        void fill(int slot, Button btn) {
-            ItemStack itm = btn.icon;
-            if (slot < INVENTORY_MAX_SIZE) {
-                inventory.setItem(slot, itm);
-            } else {
-                setPlSlot(slot - INVENTORY_MAX_SIZE, itm);
-            }
-        }
-
-        public void setPlSlot(int slot, ItemStack item) {
-            int vSlot = slot < 27 ?
-                    slot + 9 :
-                    slot - 27;
-            slots[vSlot] = item;
-            if (ply != null) {
-                ply.getInventory().setItem(vSlot, item);
-            }
-        }
-
-        @Override
-        void onClose(InventoryCloseEvent ev) {
-            if (plySlots != null) {
-                ev.getPlayer().getInventory().setStorageContents(plySlots);
-            }
-            ply = null;
-            super.onClose(ev);// Must later than reset Items
-        }
-
-        @Override
-        void onPlayerOpen(Player ply) {
-            this.ply = ply;
-            PlayerInventory plt = ply.getInventory();
-            plySlots = plt.getStorageContents();
-            plt.setStorageContents(slots);
-        }
-    }
-
     @RequiredArgsConstructor(access = AccessLevel.PRIVATE)
     public static class Context implements InventoryHolder {
 
@@ -220,13 +170,13 @@ public class GuiBuilder {
         private GuiBuilder builder;
         protected List<Button> buttons;
         protected Inventory inventory;
-        //        private SelfContents selfContents;
         private Consumer<InventoryCloseEvent> onClose;
         private Consumer<InventoryClickEvent> onClick;
         private Consumer<InventoryClickEvent> onDrop;
-        private boolean clicking;
         private boolean locked;
+        private boolean calling;
         private long lockMillis;
+        private int guiSize;
 
         public void lock() {
             locked = true;
@@ -256,37 +206,33 @@ public class GuiBuilder {
             return false;
         }
 
-//        void copy(Context from) {
-//            buttons = from.buttons;
-//            click = from.click;
-//            close = from.close;
-//        }
-
         @Override
         public Inventory getInventory() {
             if (inventory == null) {
-                inventory = createInventory();
-                fillAll();
+                guiSize = Math.min(buttons.size(), INVENTORY_MAX_SIZE);
+                inventory = Bukkit.createInventory(this, guiSize, name);
+                fillItems();
             }
             return inventory;
         }
 
-        Inventory createInventory() {
-            return Bukkit.createInventory(this, buttons.size(), name);
-        }
-
-        void fillAll() {
-            int size = buttons.size();
-            for (int slot = 0; slot < size; slot++) {
-//                ItemStack old = inventory.getItem(i);
-//                ItemStack item = buttons.get(i).icon;
-//                if (!Objects.equals(old, item)) {
-//                    inventory.setItem(i, item);
-//                }
-                // Comp and set items is meaningless because of server just send all items in cancelled clicks
-                // Simply set item without comp
+        void fillItems() {
+            for (int slot = 0; slot < guiSize; slot++) {
                 fill(slot, buttons.get(slot));
             }
+        }
+
+        void fillPlayerItems(Player pl) {
+            int size = buttons.size();
+            ItemStack[] contents = new ItemStack[BAG_MAX_SIZE];
+            for (int slot = INVENTORY_MAX_SIZE; slot < size; slot++) {
+                int pSlot = slot - INVENTORY_MAX_SIZE;
+                pSlot = pSlot < 27 ?
+                        pSlot + 9 :
+                        pSlot - 27;
+                contents[pSlot] = buttons.get(slot).icon;
+            }
+            pl.getInventory().setStorageContents(contents);
         }
 
         void fill(int slot, Button btn) {
@@ -311,21 +257,23 @@ public class GuiBuilder {
         }
 
         void callButton(Consumer<InventoryClickEvent> callable, InventoryClickEvent event) {
-            clicking = true;
+            calling = true;
             try {
                 callable.accept(event);
             } finally {
-                clicking = false;
+                calling = false;
             }
         }
 
         void onClose(InventoryCloseEvent e) {
             if (onClose != null) {
-                onClose.accept(e);
+                calling = true;
+                try {
+                    onClose.accept(e);
+                } finally {
+                    calling = false;
+                }
             }
-        }
-
-        void onPlayerOpen(Player ply) {
         }
 
         void refill(int slot) {
@@ -350,16 +298,18 @@ public class GuiBuilder {
 
         protected abstract void onBuild(Player player, GuiBuilder builder);
 
-        public void open(Player player) {
+        @Nullable
+        public InventoryView open(Player player) {
             if (context == null) {
                 GuiBuilder builder = builder();
                 onBuild(player, builder);
                 context = builder.build();
             }
-            if (player.openInventory(context.getInventory()) != null) {
-                // Not null means open successful
-                context.onPlayerOpen(player);
-            }
+            return player.openInventory(context.getInventory());
+        }
+
+        public void open(RoleContext context) {
+            context.open(this);
         }
 
         protected Button emptyButton() {
@@ -406,7 +356,10 @@ public class GuiBuilder {
 
         protected void refill(Player player) {
             reload(player);
-            context.fillAll();
+            context.fillItems();
+            if (context.onClose instanceof RoleContext) {
+                context.fillPlayerItems(player);
+            }
         }
 
         protected void refill(int slot) {
@@ -428,11 +381,83 @@ public class GuiBuilder {
             context = null;
         }
 
-        protected void close(Player player) {
-            if (context.clicking) {
-                Bukkit.getScheduler().runTask(plugin, player::closeInventory);
+        protected boolean isCalling() {
+            return context != null && context.calling;
+        }
+    }
+
+    @RequiredArgsConstructor
+    public static class RoleContext {
+
+        private final Player pl;
+        private ItemStack[] contents;
+        private Gui gui;
+
+        public static RoleContext of(Player pl) {
+            return new RoleContext(pl);
+        }
+
+        public void close() {
+            if (gui != null) {
+                if (gui.context.calling) {
+                    Bukkit.getScheduler().runTask(plugin, this::close);
+                } else {
+                    pl.closeInventory();
+                    gui = null;
+                }
+            }
+        }
+
+        public void open(Gui gui) {
+            if (this.gui != null && this.gui.isCalling()) {
+                Bukkit.getScheduler().runTask(plugin, () -> open(gui));
             } else {
-                player.closeInventory();
+                this.gui = gui;
+                if (gui.open(pl) != null) {
+                    onPlayerOpen(gui);
+                }
+            }
+        }
+
+        private void onPlayerOpen(Gui gui) {
+            if (gui.context.buttons.size() > gui.context.guiSize) {
+                if (contents == null) {
+                    contents = pl.getInventory().getStorageContents();
+                }
+                gui.context.fillPlayerItems(pl);
+            } else if (contents != null) {
+                pl.getInventory().setStorageContents(contents);
+                contents = null;
+            }
+            if (contents != null) {
+                Consumer<InventoryCloseEvent> call = gui.context.onClose;
+                if (call instanceof RoleOnClose let) {
+                    let.all.put(pl.getUniqueId(), this);
+                } else {
+                    RoleOnClose let = new RoleOnClose(gui, call);
+                    let.all.put(pl.getUniqueId(), this);
+                    gui.context.onClose = let;
+                }
+            }
+        }
+    }
+
+    @AllArgsConstructor
+    static class RoleOnClose implements Consumer<InventoryCloseEvent> {
+
+        private final Gui gui;
+        private Consumer<InventoryCloseEvent> old;
+        private final Map<UUID, RoleContext> all = Maps.newHashMap();
+
+        @Override
+        public void accept(InventoryCloseEvent ev) {
+            RoleContext value = all.remove(ev.getPlayer().getUniqueId());
+            if (value != null && value.gui == gui) {
+                value.pl.getInventory().setStorageContents(value.contents);
+                value.contents = null;
+            }
+            if (old != null) {
+                old.accept(ev);
             }
         }
     }
