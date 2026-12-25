@@ -20,6 +20,30 @@ public class CommandRouterTest {
             });
 
     @Test
+    public void literalWinsOverSameNamedArgumentAndOnlyLiteralsAreSuggested() {
+        CommandRouter router = new CommandRouter()
+                .addDefined("user $name", d -> d.execution((sender, ctx) -> "alex".equals(ctx.tag("name"))))
+                .addDefined("user name", d -> d.execution((sender, ctx) -> ctx.tag("name") == null));
+
+        Assert.assertEquals(Arrays.asList("name"), router.complete(null, new String[]{"user"}));
+        Assert.assertEquals(true, router.execute(null, new String[]{"user", "name"}));
+        Assert.assertEquals(true, router.execute(null, new String[]{"user", "alex"}));
+    }
+
+    @Test
+    public void sharedArgumentsKeepRegistrationOrderAndCallbacks() {
+        CommandRouter router = new CommandRouter()
+                .addDefined("find $id", d -> d.execution((sender, ctx) -> "1".equals(ctx.tag("id"))))
+                .addDefined("find $name", d -> d.execution((sender, ctx) ->
+                        ctx.tag("id") == null && "alex".equals(ctx.tag("name"))))
+                .addDefined("find $id", d -> d.validation("id", (sender, ctx) -> "1".equals(ctx.tag("id"))));
+
+        Assert.assertEquals(true, router.execute(null, new String[]{"find", "1"}));
+        Assert.assertEquals(true, router.execute(null, new String[]{"find", "alex"}));
+        Assert.assertEquals(true, router.complete(null, new String[]{"find"}).isEmpty());
+    }
+
+    @Test
     public void testComplete() {
         Assert.assertEquals(Arrays.asList("give"), commandRouter.complete(null, new String[]{""}));
         Assert.assertEquals(Arrays.asList("give"), commandRouter.complete(null, new String[]{"giv"}));
